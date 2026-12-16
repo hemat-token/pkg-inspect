@@ -37,7 +37,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "pytest-cov>=4",
-    "pytest-mock>=3",
+    "pytest-mock>=3.17.0",
     "responses>=0.25",
     "types-requests>=2.31",
 ]
