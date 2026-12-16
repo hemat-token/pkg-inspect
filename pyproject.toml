@@ -41,8 +41,8 @@ dev = [
     "responses>=0.25",
     "types-requests>=2.31",
 ]
-cli = ["typer>=0.9"]
-all = ["typer>=0.9"]
+cli = ["typer>=0.29.3"]
+all = ["typer>=0.29.3"]
 
 [project.urls]
 Homepage = "https://github.com/hemat-token/pkg-inspect"
