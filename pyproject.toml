@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "pkg-inspect"
+name = "pkg-inspect-monitor"
 description = "Universal Developer Ecosystem & Dependency Intelligence Monitor"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -51,6 +51,7 @@ Issues = "https://github.com/hemat-token/pkg-inspect/issues"
 Changelog = "https://github.com/hemat-token/pkg-inspect/blob/main/CHANGELOG.md"
 
 [project.scripts]
+pkg-inspect-monitor = "pkg_inspect.cli:main"
 pkg-inspect = "pkg_inspect.cli:main"
 
 [tool.setuptools.packages.find]
