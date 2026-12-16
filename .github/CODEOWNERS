@@ -1,0 +1,29 @@
+# CODEOWNERS for pkg-inspect
+# These users/groups will be requested for review when someone opens a PR modifying these files.
+
+# Global owners
+* @hemat-token/owners
+
+# Documentation
+/docs/ @hemat-token/docs
+/README.md @hemat-token/docs
+
+# CI/CD
+/.github/ @hemat-token/ci
+
+# Core source code
+/src/pkg_inspect/cli/ @hemat-token/core
+/src/pkg_inspect/core/ @hemat-token/core
+/src/pkg_inspect/models/ @hemat-token/core
+/src/pkg_inspect/storage/ @hemat-token/core
+/src/pkg_inspect/scanners/ @hemat-token/scanners
+/src/pkg_inspect/parsers/ @hemat-token/scanners
+/src/pkg_inspect/connectors/ @hemat-token/connectors
+/src/pkg_inspect/analyzers/ @hemat-token/analyzers
+/src/pkg_inspect/reporting/ @hemat-token/reporting
+/src/pkg_inspect/notifications/ @hemat-token/notifications
+/src/pkg_inspect/security/ @hemat-token/security
+/src/pkg_inspect/utils/ @hemat-token/core
+
+# Tests
+/tests/ @hemat-token/qa

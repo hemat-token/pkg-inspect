@@ -1,0 +1,112 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pkg-inspect"
+description = "Universal Developer Ecosystem & Dependency Intelligence Monitor"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "pkg-inspect contributors" }]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Software Distribution",
+    "Topic :: Security",
+]
+dependencies = [
+    "packaging>=23.0",
+    "pyyaml>=6.0",
+    "tomli>=2.0; python_version < '3.11'",
+    "tomli-w>=1.0",
+    "platformdirs>=4.0",
+    "requests>=2.31",
+]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+    "pytest-cov>=4",
+    "pytest-mock>=3",
+    "responses>=0.25",
+    "types-requests>=2.31",
+]
+cli = ["typer>=0.9"]
+all = ["typer>=0.9"]
+
+[project.urls]
+Homepage = "https://github.com/hemat-token/pkg-inspect"
+Repository = "https://github.com/hemat-token/pkg-inspect"
+Issues = "https://github.com/hemat-token/pkg-inspect/issues"
+Changelog = "https://github.com/hemat-token/pkg-inspect/blob/main/CHANGELOG.md"
+
+[project.scripts]
+pkg-inspect = "pkg_inspect.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["pkg_inspect*"]
+
+[tool.setuptools.dynamic]
+version = {attr = "pkg_inspect.__version__"}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-ra -q --strict-markers"
+markers = [
+    "integration: marks tests as integration tests (require network)",
+    "slow: marks tests as slow",
+]
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+target-version = "py311"
+preview = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "C4", "DTZ", "T10", "T20"]
+ignore = ["T201"]  # Allow print statements in CLI
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101", "T201"]
+
+[tool.coverage.run]
+source = ["src/pkg_inspect"]
+omit = ["*/tests/*", "*/conftest.py"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "pragma: no cover",
+    "def __repr__",
+    "raise AssertionError",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+]
+
+[tool.mypy]
+python_version = "3.11"
+warn_return_any = true
+warn_unused_configs = true
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+no_implicit_optional = true
+strict_optional = true

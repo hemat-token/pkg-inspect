@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 📖 Documentation
+    url: https://github.com/hemat-token/pkg-inspect/wiki
+    about: Check the documentation for common questions and usage guides
+  - name: 💬 Discussions
+    url: https://github.com/hemat-token/pkg-inspect/discussions
+    about: Ask questions or discuss ideas with the community
+  - name: 🔒 Security Issues
+    url: https://github.com/hemat-token/pkg-inspect/security/advisories/new
+    about: Report security vulnerabilities privately
