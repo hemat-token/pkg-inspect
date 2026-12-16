@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..core import AppContext
+from ..core import AppContext, Config
 from ..models import Ecosystem, Project, AvailabilityStatus, PackageIdentity, DependencyType, Severity, HealthStatus
 from ..storage import Storage
 from ..scanners import ManifestScanner, scan_project
@@ -25,6 +25,37 @@ class CLI:
     def __init__(self, ctx: AppContext):
         self.ctx = ctx
         self.parser = self._create_parser()
+
+    def _get_target_projects(self, args) -> list[Project]:
+        """Get target projects based on args, supporting monitor mode."""
+        projects = self.ctx.storage.load_projects()
+        
+        if args.all:
+            return projects
+        elif args.project_id:
+            project = self.ctx.storage.get_project(args.project_id)
+            if not project:
+                self.ctx.logger.error(f"Project not found: {args.project_id}")
+                return []
+            return [project]
+        else:
+            # No explicit project_id provided
+            # In monitor mode, use monitor_project_name if provided
+            if self.ctx.monitor_root and self.ctx.monitor_project_name:
+                project = self.ctx.storage.get_project(self.ctx.monitor_project_name)
+                if project:
+                    return [project]
+                else:
+                    self.ctx.logger.error(f"Project not found in monitor registry: {self.ctx.monitor_project_name}")
+                    return []
+            else:
+                # Try to find project by current directory
+                cwd = Path.cwd()
+                project = self.ctx.storage.get_project_by_path(str(cwd))
+                if not project:
+                    self.ctx.logger.error("No project specified and current directory not registered. Use --all or specify project_id.")
+                    return []
+                return [project]
 
     def _create_parser(self) -> argparse.ArgumentParser:
         parser = argparse.ArgumentParser(
@@ -48,6 +79,18 @@ class CLI:
             "--config-dir", type=Path, help="Custom config directory"
         )
         parser.add_argument(
+            "--project-dir", type=Path, help="Project directory (for project-local mode)"
+        )
+        parser.add_argument(
+            "--project-local", action="store_true", help="Store data in project folder (.pkg-inspect/)"
+        )
+        parser.add_argument(
+            "--monitor-root", type=Path, help="Centralized monitoring root directory (e.g., doc/pantau/)"
+        )
+        parser.add_argument(
+            "--monitor-project", help="Project name under monitor-root (default: project dir name)"
+        )
+        parser.add_argument(
             "--json", action="store_true", help="Output as JSON"
         )
 
@@ -61,6 +104,7 @@ class CLI:
         add_parser = subparsers.add_parser("add", help="Register a project")
         add_parser.add_argument("path", type=Path, help="Path to project directory")
         add_parser.add_argument("--name", help="Custom project name")
+        add_parser.add_argument("--monitor-env-prefix", help="Custom prefix for .env variables (e.g., PROJECT1_)")
 
         subparsers.add_parser("projects", help="List registered projects")
 
@@ -144,12 +188,29 @@ class CLI:
             self.ctx.logger.setLevel("ERROR")
 
         # Recreate context with custom dirs if provided
-        if parsed.data_dir or parsed.config_dir:
-            self.ctx = AppContext(parsed.data_dir, parsed.config_dir)
+        if parsed.data_dir or parsed.config_dir or parsed.project_dir or parsed.project_local or parsed.monitor_root:
+            project_dir = parsed.project_dir
+            if parsed.project_local and not project_dir:
+                project_dir = Path.cwd()
+            
+            monitor_root = parsed.monitor_root
+            monitor_project = parsed.monitor_project
+            if monitor_root and not monitor_project:
+                # Default to project directory name
+                monitor_project = (project_dir or Path.cwd()).name
+            
+            self.ctx = AppContext(
+                parsed.data_dir, parsed.config_dir, project_dir,
+                monitor_root, monitor_project
+            )
             if parsed.verbose:
                 self.ctx.logger.setLevel("DEBUG")
             elif parsed.quiet:
                 self.ctx.logger.setLevel("ERROR")
+
+            # Set project_local in config
+            if parsed.project_local:
+                self.ctx.config.set("project_local", True)
 
         # Dispatch command
         try:
@@ -232,6 +293,21 @@ class CLI:
             self.ctx.logger.error(f"Path is not a directory: {path}")
             return 1
 
+        # In monitor mode, we need to use the correct monitor project name for storage
+        monitor_project_name = args.name or path.name
+        if self.ctx.monitor_root:
+            # Recreate storage with the correct monitor project name
+            self.ctx.storage = Storage(
+                data_dir=self.ctx.storage.data_dir,
+                config_dir=self.ctx.storage.config_dir,
+                project_dir=self.ctx.project_dir,
+                project_local=self.ctx.storage.project_local,
+                monitor_root=self.ctx.monitor_root,
+                monitor_project_name=monitor_project_name,
+            )
+            # Also update config with new storage
+            self.ctx.config = Config(self.ctx.storage, self.ctx.project_dir, self.ctx.monitor_root, monitor_project_name)
+
         # Check if already registered
         existing = self.ctx.storage.get_project_by_path(str(path))
         if existing:
@@ -239,15 +315,20 @@ class CLI:
             return 1
 
         name = args.name or path.name
+        # Use name as ID (normalized) for consistency with --monitor-project
+        project_id = name.lower().replace(" ", "-")
         project = Project(
-            id=path.name.lower().replace(" ", "-"),
+            id=project_id,
             name=name,
             path=str(path),
+            monitor_env_prefix=args.monitor_env_prefix,
         )
 
         # TODO: Detect ecosystems from manifest files
         self.ctx.storage.add_project(project)
         self.ctx.logger.info(f"Registered project: {project.id} ({project.name}) at {path}")
+        if args.monitor_env_prefix:
+            self.ctx.logger.info(f"  Monitor env prefix: {args.monitor_env_prefix}")
         return 0
 
     def cmd_projects(self, args) -> int:
@@ -300,23 +381,35 @@ class CLI:
 
     def cmd_scan(self, args) -> int:
         """Scan project dependencies."""
-        projects = self.ctx.storage.load_projects()
+        # Support scanning a directory directly (without registering)
+        scan_path = None
+        if hasattr(args, 'project_id') and args.project_id and not args.all:
+            # Check if project_id is actually a path
+            potential_path = Path(args.project_id)
+            if potential_path.exists() and potential_path.is_dir():
+                scan_path = potential_path
         
-        if args.all:
-            target_projects = projects
-        elif args.project_id:
-            project = self.ctx.storage.get_project(args.project_id)
-            if not project:
-                self.ctx.logger.error(f"Project not found: {args.project_id}")
-                return 1
-            target_projects = [project]
-        else:
-            # Try to find project by current directory
+        if scan_path:
+            # Direct directory scan - no project registration needed
+            return self._scan_directory(scan_path, args)
+        
+        target_projects = self._get_target_projects(args)
+        if not target_projects:
+            return 1
+        
+        # Handle auto-registration for project-local mode (not monitor mode)
+        if not self.ctx.monitor_root and not target_projects and (self.ctx.project_dir or self.ctx.monitor_root):
             cwd = Path.cwd()
-            project = self.ctx.storage.get_project_by_path(str(cwd))
-            if not project:
-                self.ctx.logger.error("No project specified and current directory not registered. Use --all or specify project_id.")
-                return 1
+            from ..models import Project
+            project_id = self.ctx.monitor_project_name or cwd.name
+            project = Project(
+                id=project_id,
+                name=project_id,
+                path=str(cwd),
+                ecosystems=[],
+            )
+            self.ctx.storage.add_project(project)
+            self.ctx.logger.info(f"Auto-registered project: {project.name} ({project.id})")
             target_projects = [project]
 
         for project in target_projects:
@@ -352,8 +445,13 @@ class CLI:
                     dep_copy["ecosystem"] = eco.value
                     scan_data["dependencies"].append(dep_copy)
             
-            self.ctx.storage.save_project_scan(project.id, scan_data)
-            self.ctx.storage.save_history_event(project.id, "scan", scan_data)
+            # Only save if there are actual changes
+            saved = self.ctx.storage.save_project_scan(project.id, scan_data)
+            if saved:
+                self.ctx.storage.save_history_event(project.id, "scan", scan_data)
+                self.ctx.logger.info(f"  Scan saved (changes detected)")
+            else:
+                self.ctx.logger.info(f"  Scan unchanged, not saved")
             
             # Output summary
             if args.json:
@@ -365,25 +463,58 @@ class CLI:
         
         return 0
 
+    def _scan_directory(self, path: Path, args) -> int:
+        """Scan a directory directly without project registration."""
+        self.ctx.logger.info(f"Scanning directory: {path}")
+        
+        scanner = ManifestScanner(path)
+        scan_results = scanner.scan()
+        
+        # Filter by ecosystem if specified
+        if args.ecosystem:
+            eco = Ecosystem(args.ecosystem)
+            scan_results = {eco: scan_results.get(eco, [])} if eco in scan_results else {}
+        
+        # Count total dependencies
+        total_deps = sum(len(deps) for deps in scan_results.values())
+        
+        # Save scan results to project-local storage if enabled
+        project_id = path.name
+        scan_data = {
+            "project_id": project_id,
+            "scanned_at": datetime.now().isoformat(),
+            "ecosystems": [e.value for e in scan_results.keys()],
+            "dependencies": [],
+        }
+        for eco, deps in scan_results.items():
+            for dep in deps:
+                dep_copy = dep.copy()
+                dep_copy["ecosystem"] = eco.value
+                scan_data["dependencies"].append(dep_copy)
+        
+        # Only save if there are actual changes
+        saved = self.ctx.storage.save_project_scan(project_id, scan_data)
+        if saved:
+            self.ctx.storage.save_history_event(project_id, "scan", scan_data)
+            self.ctx.logger.info(f"  Scan saved (changes detected)")
+        else:
+            self.ctx.logger.info(f"  Scan unchanged, not saved")
+        
+        # Output summary
+        if args.json:
+            self._output(scan_data, True)
+        else:
+            self.ctx.logger.info(f"  Found {total_deps} dependencies across {len(scan_results)} ecosystems")
+            for eco, deps in scan_results.items():
+                self.ctx.logger.info(f"  {eco.value}: {len(deps)} dependencies")
+        
+        return 0
+
     def cmd_check(self, args) -> int:
         """Check for updates and issues."""
-        projects = self.ctx.storage.load_projects()
-        
-        if args.all:
-            target_projects = projects
-        elif args.project_id:
-            project = self.ctx.storage.get_project(args.project_id)
-            if not project:
-                self.ctx.logger.error(f"Project not found: {args.project_id}")
-                return 1
-            target_projects = [project]
-        else:
-            cwd = Path.cwd()
-            project = self.ctx.storage.get_project_by_path(str(cwd))
-            if not project:
-                self.ctx.logger.error("No project specified and current directory not registered. Use --all or specify project_id.")
-                return 1
-            target_projects = [project]
+        target_projects = self._get_target_projects(args)
+        if not target_projects:
+            return 1
 
         for project in target_projects:
             self.ctx.logger.info(f"Checking project: {project.name} ({project.id})")
@@ -582,9 +713,12 @@ class CLI:
         return 0
 
     def _resolve_project(self, project_id: str | None) -> Project | None:
-        """Resolve project from ID or current directory."""
+        """Resolve project from ID, monitor-project, or current directory."""
         if project_id:
             return self.ctx.storage.get_project(project_id)
+        # Check monitor mode
+        if self.ctx.monitor_root and self.ctx.monitor_project_name:
+            return self.ctx.storage.get_project(self.ctx.monitor_project_name)
         cwd = Path.cwd()
         return self.ctx.storage.get_project_by_path(str(cwd))
 
@@ -809,7 +943,38 @@ class CLI:
 def main() -> int:
     """Main entry point."""
     import os
-    ctx = AppContext()
+    import sys
+
+    # Pre-parse for project-local/monitor flags before full CLI parsing
+    parser = argparse.ArgumentParser(add_help=False)
+    parser.add_argument("--data-dir", type=Path)
+    parser.add_argument("--config-dir", type=Path)
+    parser.add_argument("--project-dir", type=Path)
+    parser.add_argument("--project-local", action="store_true")
+    parser.add_argument("--monitor-root", type=Path)
+    parser.add_argument("--monitor-project", type=str)
+    parser.add_argument("-v", "--verbose", action="store_true")
+    parser.add_argument("-q", "--quiet", action="store_true")
+    pre_args, _ = parser.parse_known_args()
+
+    # Determine project directory
+    project_dir = pre_args.project_dir
+    if pre_args.project_local and not project_dir:
+        project_dir = Path.cwd()
+
+    # Determine monitor settings
+    monitor_root = pre_args.monitor_root
+    monitor_project = pre_args.monitor_project
+    if monitor_root and not monitor_project:
+        monitor_project = (project_dir or Path.cwd()).name
+
+    ctx = AppContext(
+        data_dir=pre_args.data_dir,
+        config_dir=pre_args.config_dir,
+        project_dir=project_dir,
+        monitor_root=monitor_root,
+        monitor_project_name=monitor_project,
+    )
     cli = CLI(ctx)
     return cli.run()
 

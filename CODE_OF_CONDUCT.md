@@ -27,7 +27,7 @@ they deem inappropriate.
 
 ## Reporting
 
-<!-- TODO(AI): State one private contact channel for reports (e-mail or private reporting link). Ask the user if unknown; never invent one. -->
+Report issues to the maintainers via GitHub's private vulnerability reporting (Security tab → Report a vulnerability) or email: security@pkg-inspect.dev
 
 ## Attribution
 

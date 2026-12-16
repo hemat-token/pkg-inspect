@@ -22,10 +22,75 @@ class StorageError(Exception):
 class Storage:
     """Manages persistent storage for pkg-inspect."""
 
-    def __init__(self, data_dir: Path | None = None, config_dir: Path | None = None):
-        self.data_dir = data_dir or self._default_data_dir()
-        self.config_dir = config_dir or self._default_config_dir()
+    def __init__(
+        self,
+        data_dir: Path | None = None,
+        config_dir: Path | None = None,
+        project_dir: Path | None = None,
+        project_local: bool = False,
+        monitor_root: Path | None = None,
+        monitor_project_name: str | None = None,
+    ):
+        self.project_dir = project_dir
+        self.project_local = project_local
+        self.monitor_root = monitor_root
+        self.monitor_project_name = monitor_project_name
+
+        if monitor_root and monitor_project_name:
+            # Centralized monitoring: doc/pantau/{project-id}/
+            # Use monitor_root as base, project data in subfolder named by project ID
+            monitor_dir = monitor_root / monitor_project_name
+            self.data_dir = monitor_dir / ".pkg-inspect" / "data"
+            self.config_dir = monitor_dir / ".pkg-inspect" / "config"
+            self._is_monitor_project = True
+        elif monitor_root:
+            # Monitor root level - for registry operations (add, list projects)
+            self.data_dir = monitor_root / ".pkg-inspect" / "data"
+            self.config_dir = monitor_root / ".pkg-inspect" / "config"
+            self._is_monitor_root = True
+        elif project_local and project_dir:
+            # Use .pkg-inspect folder in project directory
+            self.data_dir = project_dir / ".pkg-inspect" / "data"
+            self.config_dir = project_dir / ".pkg-inspect" / "config"
+        else:
+            self.data_dir = data_dir or self._default_data_dir()
+            self.config_dir = config_dir or self._default_config_dir()
+
         self._ensure_directories()
+
+    def _ensure_directories(self) -> None:
+        """Create required directory structure."""
+        if getattr(self, '_is_monitor_root', False):
+            # Monitor root level: .pkg-inspect/data/ at monitor_root
+            base = self.monitor_root / ".pkg-inspect" / "data"
+            dirs = [
+                base,
+                base / "cache",
+                base / "logs",
+            ]
+        elif getattr(self, '_is_monitor_project', False):
+            # Monitor project level: {monitor_root}/{project-id}/.pkg-inspect/data/
+            base = self.monitor_root / self.monitor_project_name / ".pkg-inspect" / "data"
+            dirs = [
+                base,
+                base / "projects" / self.monitor_project_name,
+                base / "history" / self.monitor_project_name,
+                base / "cache",
+                base / "reports" / self.monitor_project_name,
+                base / "logs",
+            ]
+        else:
+            dirs = [
+                self.data_dir,
+                self.data_dir / "projects",
+                self.data_dir / "history",
+                self.data_dir / "cache",
+                self.data_dir / "reports",
+                self.data_dir / "logs",
+            ]
+        for d in dirs:
+            d.mkdir(parents=True, exist_ok=True)
+        self.config_dir.mkdir(parents=True, exist_ok=True)
 
     def _default_data_dir(self) -> Path:
         """Get default data directory per OS."""
@@ -96,6 +161,9 @@ class Storage:
     # --- Project registry ---
 
     def get_projects_file(self) -> Path:
+        if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+            # Monitor mode: projects registry at monitor_root level
+            return self.monitor_root / ".pkg-inspect" / "data" / "projects.json"
         return self.data_dir / "projects.json"
 
     def load_projects(self) -> list[Project]:
@@ -110,6 +178,9 @@ class Storage:
                 item["last_scan"] = datetime.fromisoformat(item["last_scan"])
             if item.get("last_check"):
                 item["last_check"] = datetime.fromisoformat(item["last_check"])
+            # Handle new field with default
+            if "monitor_env_prefix" not in item:
+                item["monitor_env_prefix"] = None
             projects.append(Project(**item))
         return projects
 
@@ -127,6 +198,7 @@ class Storage:
                 "dependency_count": p.dependency_count,
                 "status": p.status,
                 "path_available": p.path_available,
+                "monitor_env_prefix": p.monitor_env_prefix,
             }
             data.append(item)
         self._atomic_write_json(self.get_projects_file(), data)
@@ -181,24 +253,62 @@ class Storage:
     # --- Project data storage ---
 
     def _project_data_dir(self, project_id: str) -> Path:
+        if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+            # Monitor mode: doc/pantau/{project-id}/.pkg-inspect/data/projects/{project-id}
+            return self.monitor_root / project_id / ".pkg-inspect" / "data" / "projects" / project_id
         return self.data_dir / "projects" / project_id
 
     def _archive_project_data(self, project_id: str) -> None:
         """Move project data to archive instead of deleting."""
         src = self._project_data_dir(project_id)
         if src.exists():
-            archive_dir = self.data_dir / "archive" / project_id
+            if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+                archive_dir = self.monitor_root / project_id / ".pkg-inspect" / "data" / "archive" / project_id
+            else:
+                archive_dir = self.data_dir / "archive" / project_id
             archive_dir.parent.mkdir(parents=True, exist_ok=True)
             if archive_dir.exists():
                 shutil.rmtree(archive_dir)
             shutil.move(str(src), str(archive_dir))
 
-    def save_project_scan(self, project_id: str, scan_data: dict) -> None:
-        """Save scan results for a project."""
+    def save_project_scan(self, project_id: str, scan_data: dict) -> bool:
+        """Save scan results for a project. Returns True if saved, False if no changes."""
+        # Compare with latest scan
+        latest = self.load_latest_scan(project_id)
+        if latest and self._scans_equal(latest, scan_data):
+            return False  # No changes, don't save
+        
         proj_dir = self._project_data_dir(project_id)
         proj_dir.mkdir(parents=True, exist_ok=True)
         scan_file = proj_dir / f"scan_{datetime.now().isoformat()}.json"
         self._atomic_write_json(scan_file, scan_data)
+        return True
+
+    def _scans_equal(self, a: dict, b: dict) -> bool:
+        """Compare two scan results for equality (ignoring timestamps)."""
+        # Compare ecosystems
+        if set(a.get("ecosystems", [])) != set(b.get("ecosystems", [])):
+            return False
+        
+        # Compare dependencies (normalize for comparison)
+        deps_a = self._normalize_deps(a.get("dependencies", []))
+        deps_b = self._normalize_deps(b.get("dependencies", []))
+        
+        return deps_a == deps_b
+
+    def _normalize_deps(self, deps: list[dict]) -> set[tuple]:
+        """Normalize dependencies for comparison."""
+        normalized = set()
+        for d in deps:
+            # Compare by name, ecosystem, version_constraint, type
+            key = (
+                d.get("name", ""),
+                d.get("ecosystem", ""),
+                d.get("version_constraint", ""),
+                d.get("type", "direct"),
+            )
+            normalized.add(key)
+        return normalized
 
     def load_latest_scan(self, project_id: str) -> dict | None:
         """Load the most recent scan for a project."""
@@ -217,18 +327,31 @@ class Storage:
             return []
         return sorted(proj_dir.glob("scan_*.json"))
 
+    def _history_dir(self, project_id: str) -> Path:
+        """Get history directory for a project."""
+        if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+            return self.monitor_root / project_id / ".pkg-inspect" / "data" / "history" / project_id
+        return self.data_dir / "history" / project_id
+
     # --- History ---
 
     def save_history_event(self, project_id: str, event_type: str, data: dict) -> None:
         """Save a history event."""
-        history_dir = self.data_dir / "history" / project_id
+        history_dir = self._history_dir(project_id)
         history_dir.mkdir(parents=True, exist_ok=True)
-        event_file = history_dir / f"{event_type}_{datetime.now().isoformat()}.json"
-        self._atomic_write_json(event_file, data)
+        timestamp = datetime.now().isoformat()
+        event_file = history_dir / f"{event_type}_{timestamp}.json"
+        # Add metadata to the data
+        data_with_meta = {
+            "type": event_type,
+            "timestamp": timestamp,
+            **data,
+        }
+        self._atomic_write_json(event_file, data_with_meta)
 
     def load_history(self, project_id: str, event_type: str | None = None) -> list[dict]:
         """Load history events."""
-        history_dir = self.data_dir / "history" / project_id
+        history_dir = self._history_dir(project_id)
         if not history_dir.exists():
             return []
         pattern = f"{event_type}_*.json" if event_type else "*.json"
@@ -239,13 +362,19 @@ class Storage:
                 events.append(data)
         return events
 
+    def _cache_dir(self) -> Path:
+        """Get cache directory."""
+        if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+            return self.monitor_root / ".pkg-inspect" / "data" / "cache"
+        return self.data_dir / "cache"
+
     # --- Cache ---
 
     def get_cache_file(self, key: str) -> Path:
         """Get cache file path for a key."""
         # Use first 2 chars as subdirectory to avoid too many files in one dir
         prefix = key[:2] if len(key) >= 2 else "xx"
-        return self.data_dir / "cache" / prefix / f"{key}.json"
+        return self._cache_dir() / prefix / f"{key}.json"
 
     def cache_get(self, key: str, max_age_seconds: int = 3600) -> Any | None:
         """Get cached value if not expired."""
@@ -281,11 +410,17 @@ class Storage:
                     count += 1
         return count
 
+    def _reports_dir(self, project_id: str) -> Path:
+        """Get reports directory for a project."""
+        if getattr(self, '_is_monitor_root', False) or getattr(self, '_is_monitor_project', False):
+            return self.monitor_root / project_id / ".pkg-inspect" / "data" / "reports" / project_id
+        return self.data_dir / "reports" / project_id
+
     # --- Reports ---
 
     def save_report(self, project_id: str, format: str, content: str) -> Path:
         """Save a generated report."""
-        reports_dir = self.data_dir / "reports" / project_id
+        reports_dir = self._reports_dir(project_id)
         reports_dir.mkdir(parents=True, exist_ok=True)
         report_file = reports_dir / f"report_{datetime.now().isoformat()}.{format}"
         self._atomic_write(report_file, content)

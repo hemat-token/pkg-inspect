@@ -238,3 +238,4 @@ class Project:
     dependency_count: int = 0
     status: str = "active"
     path_available: bool = True
+    monitor_env_prefix: str | None = None  # Custom prefix for .env variables (e.g., "PROJECT1_")
